@@ -1,25 +1,18 @@
 import NextPP.Token
-import NextPP.LexerError
+import NextPP.Diagnose
 
---
 structure DFA (σ : Type) where
   start : σ
   step : σ -> Char -> Option σ
   accept : σ -> Bool
 
---
-structure LexerInput where
-  chars : List Char
-  offset : Nat
-  fileid : Nat
 
---
 inductive IntState where
   | Start
   | Digits
   deriving Repr, BEq
 
---
+
 def IntDFA : DFA IntState where
   start := .Start
 
@@ -33,13 +26,13 @@ def IntDFA : DFA IntState where
     | .Start => false
     | .Digits => true
 
---
+
 inductive IdentState where
   | Start
   | Body
   deriving Repr, BEq
 
---
+
 def IdentDFA : DFA IdentState where
   start := .Start
 
@@ -57,17 +50,14 @@ def IdentDFA : DFA IdentState where
     | .Start => false
     | .Body => true
 
---
-def dispatch {σ : Type} (dfa : DFA σ) (c : Char) : Option σ :=
-  dfa.step dfa.start c
-
 
 def munch {σ : Type}
   (dfa : DFA σ)
   (state : σ)
   (matched : List Char)
   (chars : List Char)
-  (lastAccepted : Option (List Char × List Char))
+  (last : Option (List Char × List Char))
+
   : Option (List Char × List Char) :=
 
   match chars with
@@ -75,7 +65,7 @@ def munch {σ : Type}
     if dfa.accept state then
       some (matched, [])
     else
-      lastAccepted
+      last
 
   | c :: rest =>
     match dfa.step state c with
@@ -83,7 +73,7 @@ def munch {σ : Type}
       if dfa.accept state then
         some (matched, c :: rest)
       else
-        lastAccepted
+        last
 
     | some nextState =>
       let nextMatched := matched ++ [c]
@@ -92,12 +82,16 @@ def munch {σ : Type}
         if dfa.accept nextState then
           some (nextMatched, rest)
         else
-          lastAccepted
+          last
 
       munch dfa nextState nextMatched rest nextAccepted
 
 
-def takeWhileChars (chars : List Char) (f : Char -> Bool) : List Char × List Char :=
+
+def takeWhileChars
+  (chars : List Char)
+  (f : Char -> Bool)
+  : List Char × List Char :=
 
   match chars with
   | [] => ([], [])
@@ -108,7 +102,7 @@ def takeWhileChars (chars : List Char) (f : Char -> Bool) : List Char × List Ch
     else
       ([], chars)
 
---
+
 def scanPPNumber
   (matched : List Char)
   (chars : List Char)
@@ -129,37 +123,56 @@ def scanPPNumber
     else
       (matched, chars)
 
+def scanAfterQuoted
+  (quote : Char) -- `"` or `'`
+  (matched : List Char)
+  (chars : List Char)
 
-def scanQuoted (quote : Char) (matched : List Char) (chars : List Char)
+  -- matched × rest
   : Option (List Char × List Char) :=
 
   match chars with
   | [] => none
+  | '\\' :: [] => none
+
+  | '\\' :: next :: rest =>
+    scanAfterQuoted quote (matched ++ ['\\', next]) rest
 
   | c :: rest =>
-    if c == '\\' then
-      match rest with
-      | [] => none
-      | next :: remaining =>
-        scanQuoted quote (matched ++ [c, next]) remaining
-
-    else if c == quote then
+    if c == quote then
       some (matched ++ [c], rest)
-
     else if c == '\n' then
       none
-
     else
-      scanQuoted quote (matched ++ [c]) rest
+      scanAfterQuoted quote (matched ++ [c]) rest
 
---
-def startsWith : List Char -> List Char -> Bool
+
+def startswith : List Char -> List Char -> Bool
   | [], _ => true
   | _ :: _, [] => false
-  | a :: as, b :: bs =>
-    a == b && startsWith as bs
+  | a :: as, b :: bs => a == b && startswith as bs
 
---
+
+theorem startswith_refl (xs : List Char) :
+  startswith xs xs = true
+:= by
+  match xs with
+  | [] =>
+    simp [startswith]
+  | x :: xs =>
+    simp [startswith]
+    exact startswith_refl xs
+
+theorem startswith_append (xs : List Char) (ys : List Char) :
+  startswith xs (xs ++ ys) = true
+:= by
+  match xs with
+  | [] =>
+    simp [startswith]
+  | x :: xs =>
+    simp [startswith]
+    exact startswith_append xs ys
+
 
 def punctuators : List String := [
   "%:%:",
@@ -178,16 +191,17 @@ def punctuators : List String := [
   ",", "#"
 ]
 
---
-def findPunctuator (chars : List Char): Option (List Char × List Char) :=
 
-  let rec search (candidates : List String)
-      : Option (List Char × List Char) :=
+def findPunctuator
+  (chars : List Char)
+  : Option (List Char × List Char) :=
+
+  let rec search (candidates : List String): Option (List Char × List Char) :=
     match candidates with
     | [] => none
     | candidate :: rest =>
       let candidateChars := candidate.toList
-      if startsWith candidateChars chars then
+      if startswith candidateChars chars then
         some (candidateChars, chars.drop candidateChars.length)
       else
         search rest
@@ -197,7 +211,18 @@ def findPunctuator (chars : List Char): Option (List Char × List Char) :=
   search punctuators
 
 
-def makeToken (type : TokenType) (matched : List Char) (input : LexerInput) : Token :=
+
+structure LexerInput where
+  chars : List Char
+  offset : Nat
+  fileid : Nat
+
+
+def makeToken
+  (type : TokenType)
+  (matched : List Char)
+  (input : LexerInput)
+  : Token :=
   {
     type := type
     text := matched
@@ -205,8 +230,9 @@ def makeToken (type : TokenType) (matched : List Char) (input : LexerInput) : To
     fileid := input.fileid
   }
 
---
-def nextInput (remaining : List Char)
+
+def nextInput
+  (remaining : List Char)
   (matched : List Char)
   (input : LexerInput)
   : LexerInput :=
@@ -219,7 +245,7 @@ def nextInput (remaining : List Char)
 
 --
 def lex (input : LexerInput)
-  : Except LexerError (Option (Token × LexerInput)) :=
+  : Except PreprocessorError (Option (Token × LexerInput)) :=
 
   match input.chars with
   | [] =>
@@ -230,13 +256,12 @@ def lex (input : LexerInput)
     -- number
     if c.isDigit then
 
-      match dispatch IntDFA c with
+      match IntDFA.step IntDFA.start c with
       | none =>
         .error .ExpectedToken
 
       | some state =>
-        match munch IntDFA state [c] rest
-            (if IntDFA.accept state then some ([c], rest) else none) with
+        match munch IntDFA state [c] rest (if IntDFA.accept state then some ([c], rest) else none) with
 
         | none =>
           .error .ExpectedToken
@@ -249,13 +274,12 @@ def lex (input : LexerInput)
     -- ident
     else if c.isAlpha || c == '_' then
 
-      match dispatch IdentDFA c with
+      match IdentDFA.step IdentDFA.start c with
       | none =>
         .error .ExpectedToken
 
       | some state =>
-        match munch IdentDFA state [c] rest
-            (if IdentDFA.accept state then some ([c], rest) else none) with
+        match munch IdentDFA state [c] rest (if IdentDFA.accept state then some ([c], rest) else none) with
 
         | none =>
           .error .ExpectedToken
@@ -268,7 +292,7 @@ def lex (input : LexerInput)
     -- string
     else if c == '"' then
 
-      match scanQuoted '"' [c] rest with
+      match scanAfterQuoted '"' [c] rest with
       | none =>
         .error .ExpectedToken
 
@@ -280,10 +304,8 @@ def lex (input : LexerInput)
     -- string
     else if c == '\'' then
 
-      match scanQuoted '\'' [c] rest with
-      | none =>
-        .error .ExpectedToken
-
+      match scanAfterQuoted '\'' [c] rest with
+      | none => .error .ExpectedToken
       | some (matched, remaining) =>
         let token := makeToken .CharLiteral matched input
         let next := nextInput remaining matched input
@@ -322,7 +344,6 @@ def lex (input : LexerInput)
 
       match findPunctuator input.chars with
       | none => .error .ExpectedToken
-
       | some (matched, remaining) =>
         let token := makeToken .Punctuator matched input
         let next := nextInput remaining matched input

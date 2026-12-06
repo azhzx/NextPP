@@ -9,6 +9,10 @@ name = "NextPP"
 name = "nextpp"
 root = "Main"
 
+[[lean_exe]]
+name = "c23MacroTests"
+root = "NextPP.Spec.C23MacroTests"
+
 [[require]]
 name = "mathlib"
 git = "https://github.com/leanprover-community/mathlib4.git"
