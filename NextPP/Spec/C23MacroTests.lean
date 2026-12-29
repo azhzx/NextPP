@@ -204,6 +204,13 @@ A".toList, offset := 0, fileid := 0 }) == some ["one"]
 #guard checkedSpellings (preprocess { filemap := [], tokenizer := lex }
     { chars := "#define S(x) #x\nS(a   b)".toList, offset := 0, fileid := 0 }) == some ["\"a b\""]
 
+#guard match collectLineTokens 100 lex
+    { chars := "b".toList, offset := 0, fileid := 0 }
+    [{ (ident "a") with trailingSpace := true }] with
+  | .ok ([first, second], _, true) =>
+      tokenText first.token == "a" && tokenText second.token == "b" && second.leadingSpace
+  | _ => false
+
 #guard checkedSpellings (expandTokensChecked 257 [] (List.replicate 256 (ident "plain"))) ==
     some (List.replicate 256 "plain")
 
