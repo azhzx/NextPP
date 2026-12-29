@@ -23,7 +23,7 @@
 
 ## 文件架构决策
 
-1. 拆分职责：宏签名解析、实参收集、__VA_OPT__ 解析、参数预展开、替换列表扫描、字符串化、paste/retokenize、hideset、rescan 各由小函数处理，阶段返回显式 Except，减少重复嵌套。
+1. 拆分职责：宏数据模型、token/hideset 操作、实参收集、replacement operators、定义验证、行 token 收集、宏展开和源处理分别放在独立模块；阶段返回显式 Except，减少重复嵌套。
 2. 宏模型存固定形参、可变参数描述符（C23 匿名 ... 形式）和 replacement list；定义时验证重复参数、参数语法、# 操作数和 __VA_OPT__ 位置。按 N3096 §6.10.5 核实匿名 ... 的 token 语法、__VA_ARGS__ 可用位置与保留标识符约束；GNU 命名扩展不支持。无 #undef 范围时仍需定义重复 define 的兼容性检查：相同宏定义的处理与不兼容重定义诊断分开。空形参、零实参与空 variadic 按标准判定。
 3. PPToken 保留 Token、hideset、与前一 token 的空白信息。所有创建入口初始化元数据；空白支持字符串化正确折叠。输入本身必须由词法器以 phase-3 preprocessing token stream 提供；当前 Lexer 不做注释剥除/拼接且不保留空白来源，因此先扩展 lexer/injected token metadata，不能只从现有 Token.offset 推断注释、空格与行拼接。
 4. 实参收集只分组不展开；保留 raw tokens 和按需缓存的 expanded tokens。括号平衡控制逗号拆分。C23 N3033 §6.10.3.1 examples establish `F(...)` with F() yields absent/empty variadic sequence; `G(X, ...)` accepts both G(a) and G(a,) and __VA_OPT__ is omitted for either; G(a,EMPTY) also omitted if EMPTY expands empty. Variadic tail `b,c` retains comma tokens. For zero-fixed `F(...)`, F(a,b) means two variadic pp tokens with a comma; F() gives empty sequence. Fixed arity must match; variadic tail may have zero pp tokens. This implementation distinguishes no fixed argument from a present empty fixed argument by signature and call parser, not by blindly mapping F() to one empty argument. Procedure-like macro only invokes if next pp token is `(`; whitespace is irrelevant.
@@ -43,19 +43,10 @@ Lean 回归覆盖对象宏链/空宏；普通参数预展开及 f(f(1))；参数
 
 ## 当前实现状态（未完成，不代表完整 C23 一致）
 
-已改入：checked expansion 显式报 fuel/输出长度/token长度/arity/未闭合调用错误；普通参数按 context prescan，匿名 variadic 与 `__VA_ARGS__`、字符串化、paste/placemarker、常见 VA_OPT、函数调用关闭括号 hideset 交集和重定义检查有回归覆盖。测试位于 `NextPP/Spec/C23MacroTests.lean`，附加 `VAOptOperandTests.lean` 与 `VAOptPlacemarkTests.lean`，Lake target `c23MacroTests` 已注册；本回合执行了全构建/target/spec guards。
+实现层已有：checked expansion 显式报告 fuel/输出长度/token 长度/arity/未闭合调用错误；普通参数按 context prescan，匿名 variadic 与 `__VA_ARGS__`、字符串化、paste/placemarker、常见 `__VA_OPT__`、函数调用闭括号 hideset 交集和重定义检查有回归覆盖。测试位于 `NextPP/Spec/C23MacroTests.lean` 及关联的 macro/VA_OPT suites；`c23MacroTests` 由 `NextPP/Spec/MacroTestRunner.lean` 聚合，CI 明确运行该 target。
 
-仍未达到工业/完整 C23：fuel 在递归上逐 token 递减，但实参预扫描/替换有各自派生预算，尚非单一全局总工作计数；宏输出token限额只在当前输入流入口检查。hideset 交集用于调用与paste，但 token 来源传播、实参继承与对象宏自引用等完整 Prosser 算法仍需系统测试。rescan 跨 replacement/source alias 有案例，复杂嵌套调用尚需验证。VA_OPT 常见空/非空、内外层 stringize/paste、placemarker链已有独立 guards；尚需覆盖所有连续##与标准歧义交互。Lexer按行 token collection 记录水平空格及换行 whitespace；注释转空白、行拼接、phase-3完整性、扩展token provenance 未实现。兼容重定义检查为本实现规则；错误位置/trace、模块拆分、N3096条款追踪矩阵、CI自动执行及固定版本Clang/GCC完整差分仍未完成。
+`Preprocessor.lean` 已变为带模块说明的 facade，核心职责拆到 `Types`、`TokenOps`、`MacroArguments`、`Replacement`、`Definition`、`LineTokens`、`Expansion` 和 `Source` 模块。宏参数及行 token 收集使用反向累积，避免在扫描循环中反复追加列表；宏定义解析按阶段拆成具名函数；replacement-list 验证改为有 fuel 的递归函数，不再使用 `partial`。`EnvironmentSemantics.lean` 定义 association-list 查找关系，并证明实现与该关系等价且查找确定；`ExpansionSemantics.lean` 证明被 hideset 屏蔽的宏不可展开、函数式宏必须紧跟调用左括号，以及在资源上限内完全惰性的 token stream 展开后保持不变。`Properties.lean` 还证明宏环境更新对当前/其他名字的查找性质、hideset 交集的成员刻画、token 标记不改变 token 本体、replacement 相容性自反性等不变量。这仍不是完整的声明式宏展开语义，也没有 executable-to-spec 的端到端正确性定理；不能据此声称已经形式化证明了 C23 宏展开。
 
-以下设计项仍不完整，不能据当前 guards 宣称已实现：统一全局展开工作预算和最终输出总量限制、完整源位置/expansion trace、Prosser 对象宏/实参/paste 全部 hideset 来源传播、复杂嵌套边界 rescan、全部 C23 #/## + VA_OPT 约束及连续paste标准歧义、phase-3注释和行拼接。Lake target 已注册但尚未接入 CI。
+仍未达到工业/完整 C23：fuel 在递归上逐 token 递减，但实参预扫描/替换有各自派生预算，尚非单一全局总工作计数；hideset 交集用于调用与 paste，但 token 来源传播、实参继承与对象宏自引用等完整 Prosser 算法仍需系统测试。rescan 跨 replacement/source 边界有案例，复杂嵌套调用尚需验证。`__VA_OPT__` 常见空/非空、stringize/paste、placemarker 链已有独立 guards；尚需覆盖所有连续 `##` 与标准歧义交互。Lexer 按行收集 token 并记录水平空格及换行 whitespace；注释转空白、行拼接、phase-3 完整性、扩展 token provenance 未实现。兼容重定义检查为本实现规则；错误位置/trace、N3096 条款追踪矩阵、固定版本 Clang/GCC 完整差分仍未完成。
 
-## 建议分阶段模块
-
-- NextPP/Preprocessor.lean：公共模型与兼容 facade。
-- NextPP/Preprocessor/MacroParse.lean：宏签名、__VA_OPT__ 语法、调用实参收集。
-- NextPP/Preprocessor/MacroSubstitute.lean：raw/expanded 参数替换、#、##、placemarker。
-- NextPP/Preprocessor/MacroExpand.lean：stream rescan 与 hideset。
-- NextPP/Test/MacroTests.lean：回归测试 target。
-- NextPP/Spec/C23MacroRefactor.design.md：设计边界与验收。
-
-模块化是建议；先固定 API 测试，再按依赖方向迁移，避免不可定位的大规模行为变更。
+以下设计项仍不完整，不能据当前 guards 宣称已实现：统一全局展开工作预算和最终输出总量限制、完整源位置/expansion trace、Prosser 对象宏/实参/paste 全部 hideset 来源传播、复杂嵌套边界 rescan、全部 C23 `#`/`##` + `__VA_OPT__` 约束及连续 paste 标准歧义、phase-3 注释和行拼接，以及实现对完整声明式语义模型的正确性证明。

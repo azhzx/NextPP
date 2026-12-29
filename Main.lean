@@ -63,5 +63,3 @@ A
   }
 
   runPP input "main.c"
-
-#eval main

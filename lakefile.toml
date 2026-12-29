@@ -11,7 +11,7 @@ root = "Main"
 
 [[lean_exe]]
 name = "c23MacroTests"
-root = "NextPP.Spec.C23MacroTests"
+root = "NextPP.Spec.MacroTestRunner"
 
 [[require]]
 name = "mathlib"
